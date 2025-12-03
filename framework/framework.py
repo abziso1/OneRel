@@ -12,6 +12,16 @@ class Framework(object):
     def __init__(self, config):
         self.config = config
         self.loss_function = nn.CrossEntropyLoss(reduction='none')
+        # Set device based on config or auto-detect
+        if hasattr(config, 'device'):
+            self.device = config.device
+        else:
+            if torch.backends.mps.is_available():
+                self.device = torch.device("mps")
+            elif torch.cuda.is_available():
+                self.device = torch.device("cuda")
+            else:
+                self.device = torch.device("cpu")
 
     def logging(self, s, print_=True, log_=True):
         if print_:
@@ -22,18 +32,27 @@ class Framework(object):
 
     def train(self, model_pattern):
         ori_model = model_pattern(self.config)
-        ori_model.cuda()
+        # Move model to the appropriate device (MPS for Mac M1/M2/M3, CUDA, or CPU)
+        ori_model.to(self.device)
 
         optimizer = optim.Adam(filter(lambda p: p.requires_grad, ori_model.parameters()), lr = self.config.learning_rate)
 
         # whether use multi gpu:
-        if self.config.multi_gpu:
+        if self.config.multi_gpu and self.device.type == 'cuda':
             model = nn.DataParallel(ori_model)
         else:
             model = ori_model
 
         # define the loss function
         def cal_loss(target, predict, mask):
+            # Move tensors to device if needed
+            if target.device != self.device:
+                target = target.to(self.device)
+            if predict.device != self.device:
+                predict = predict.to(self.device)
+            if mask.device != self.device:
+                mask = mask.to(self.device)
+                
             loss = self.loss_function(predict, target)
             loss = torch.sum(loss * mask) / torch.sum(mask)
             return loss
@@ -47,7 +66,9 @@ class Framework(object):
             os.mkdir(self.config.log_dir)
 
         # training data
-        train_data_loader = data_loader.get_loader(self.config, prefix = self.config.train_prefix, num_workers = 2)
+        # On Mac with MPS, use fewer workers to avoid multiprocessing issues
+        num_workers = 0 if self.device.type == 'mps' else 2
+        train_data_loader = data_loader.get_loader(self.config, prefix = self.config.train_prefix, num_workers = num_workers)
         # dev data
         test_data_loader = data_loader.get_loader(self.config, prefix=self.config.dev_prefix, is_test=True)
 
@@ -71,8 +92,12 @@ class Framework(object):
             epoch_start_time = time.time()
 
             while data is not None:
+                # Move data to device
+                for key in data:
+                    if isinstance(data[key], torch.Tensor):
+                        data[key] = data[key].to(self.device)
 
-                pred_triple_matrix = model(data)
+                pred_triple_matrix = model(data) # [batch_size, tag_size, rel_num, seq_len, seq_len]
 
                 triple_loss = cal_loss(data['triple_matrix'], pred_triple_matrix, data['loss_mask'])
 
@@ -118,10 +143,13 @@ class Framework(object):
                 model.train()
 
             # manually release the unused cache
-            torch.cuda.empty_cache()
+            if self.device.type == 'cuda':
+                torch.cuda.empty_cache()
+            elif self.device.type == 'mps':
+                torch.mps.empty_cache()
 
         self.logging("finish training")
-        self.logging("best epoch: {:3d}, precision: {:4.3f}, recall: {:4.3}, best f1: {:4.3f}, total time: {:5.2f}s".
+        self.logging("best epoch: {:3d}, precision: {:4.3f}, recall: {:4.3f}, best f1: {:4.3f}, total time: {:5.2f}s".
                      format(best_epoch, best_precision, best_recall, best_f1_score, time.time() - init_time))
 
     def test(self, test_data_loader, model, current_f1, output=True):
@@ -147,6 +175,10 @@ class Framework(object):
         while data is not None:
 
             with torch.no_grad():
+                # Move data to device
+                for key in data:
+                    if isinstance(data[key], torch.Tensor):
+                        data[key] = data[key].to(self.device)
 
                 print('\r Testing step {} / {}, Please Waiting!'.format(test_num, test_data_loader.dataset.__len__()), end="")
 
@@ -257,9 +289,8 @@ class Framework(object):
         path = os.path.join(self.config.checkpoint_dir, model_name)
         model.load_state_dict(torch.load(path))
 
-        model.cuda()
+        model.to(self.device)
         model.eval()
         test_data_loader = data_loader.get_loader(self.config, prefix=self.config.test_prefix, is_test=True)
         precision, recall, f1_score = self.test(test_data_loader, model, current_f1=0, output=True)
         print("f1: {:4.4f}, precision: {:4.4f}, recall: {:4.4f}".format(f1_score, precision, recall))
-

@@ -1,6 +1,28 @@
-keras_bert==0.88.0
-matplotlib==3.3.2
-numpy==1.19.2
-scikit_learn==1.0.1
-torch==1.8.1+cu111
-transformers==4.5.1
+# Mac M1/M2/M3 (ARM64) compatible requirements
+# PyTorch with MPS support for Apple Silicon
+torch>=2.0.0
+torchvision>=0.15.0
+torchaudio>=2.0.0
+
+# Numpy with ARM64 support
+numpy>=1.21.0
+
+# Scikit-learn with ARM64 support
+scikit-learn>=1.0.2
+
+# Matplotlib with ARM64 support
+matplotlib>=3.5.0
+
+# Transformers library
+transformers>=4.30.0
+
+# Keras BERT replacement (using huggingface instead)
+# keras_bert is no longer maintained, use huggingface transformers instead
+# If keras_bert is still needed, install with: pip install --no-deps keras_bert==0.88.0
+
+# Additional dependencies for Apple Silicon
+accelerate>=0.20.0
+datasets>=2.10.0
+
+
+evaluate>=0.4.0
